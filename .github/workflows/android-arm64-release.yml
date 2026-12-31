@@ -72,6 +72,7 @@ jobs:
         with:
           path: ~/.cache/openssl-android-arm64-3.6.4
           key: openssl-android-arm64-${{ env.OPENSSL_VERSION }}-api${{ env.ANDROID_API }}-${{ hashFiles('.github/workflows/android-arm64-release.yml') }}
+          save-always: true
 
       - name: Cache Cargo registry and target
         uses: actions/cache@v4
@@ -84,6 +85,7 @@ jobs:
           key: cargo-android-arm64-exec-${{ hashFiles('codex-rs/Cargo.lock', 'codex-rs/rust-toolchain.toml') }}
           restore-keys: |
             cargo-android-arm64-exec-
+          save-always: true
 
       - name: Build static OpenSSL 3.6.4 for android-arm64
         run: |
