@@ -1,3 +1,5 @@
+// Modified by yfactoryycoreai-creator/codex for Android (aarch64-linux-android) compatibility (Apache-2.0 Section 4(b)).
+
 use std::collections::HashMap;
 use std::ffi::OsStr;
 #[cfg(unix)]
@@ -442,7 +444,7 @@ async fn spawn_process_unix(
     })
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn open_unix_pty(size: TerminalSize) -> Result<(File, File)> {
     let mut master: RawFd = -1;
     let mut slave: RawFd = -1;
@@ -471,6 +473,59 @@ fn open_unix_pty(size: TerminalSize) -> Result<(File, File)> {
     set_cloexec(slave)?;
 
     Ok(unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) })
+}
+
+#[cfg(target_os = "android")]
+fn open_unix_pty(size: TerminalSize) -> Result<(File, File)> {
+    // Allocate a PTY using standard POSIX APIs so Android NDK builds do not rely
+    // on `libc::openpty` bindings across API levels.
+    let master = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+    if master < 0 {
+        anyhow::bail!(
+            "failed to posix_openpt: {:?}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let master_file = unsafe { File::from_raw_fd(master) };
+
+    if unsafe { libc::grantpt(master_file.as_raw_fd()) } != 0 {
+        anyhow::bail!("failed to grantpt: {:?}", std::io::Error::last_os_error());
+    }
+    if unsafe { libc::unlockpt(master_file.as_raw_fd()) } != 0 {
+        anyhow::bail!("failed to unlockpt: {:?}", std::io::Error::last_os_error());
+    }
+
+    let slave_name = unsafe { libc::ptsname(master_file.as_raw_fd()) };
+    if slave_name.is_null() {
+        anyhow::bail!("failed to ptsname: {:?}", std::io::Error::last_os_error());
+    }
+
+    let slave = unsafe { libc::open(slave_name, libc::O_RDWR | libc::O_NOCTTY) };
+    if slave < 0 {
+        anyhow::bail!(
+            "failed to open PTY slave: {:?}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let slave_file = unsafe { File::from_raw_fd(slave) };
+
+    let mut winsize = libc::winsize {
+        ws_row: size.rows,
+        ws_col: size.cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    if unsafe { libc::ioctl(master_file.as_raw_fd(), libc::TIOCSWINSZ, &mut winsize) } != 0 {
+        anyhow::bail!(
+            "failed to set PTY window size: {:?}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    set_cloexec(master_file.as_raw_fd())?;
+    set_cloexec(slave_file.as_raw_fd())?;
+
+    Ok((master_file, slave_file))
 }
 
 #[cfg(unix)]
