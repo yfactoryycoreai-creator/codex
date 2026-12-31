@@ -1,3 +1,5 @@
+// Modified by yfactoryycoreai-creator/codex for Android (aarch64-linux-android) compatibility (Apache-2.0 Section 4(b)).
+
 #[cfg(unix)]
 use std::ffi::OsString;
 
@@ -57,6 +59,16 @@ pub(crate) fn pre_main_hardening_linux() {
 
     // Official Codex releases are MUSL-linked, which means that variables such
     // as LD_PRELOAD are ignored anyway, but just to be sure, clear them here.
+    #[cfg(target_os = "android")]
+    {
+        let keep_ld_path = std::env::var_os("DRIFTGRAV_KEEP_LD_PATH").is_some_and(|val| val == "1");
+        if keep_ld_path {
+            remove_env_vars_with_prefix_except(b"LD_", b"LD_LIBRARY_PATH");
+        } else {
+            remove_env_vars_with_prefix(b"LD_");
+        }
+    }
+    #[cfg(not(target_os = "android"))]
     remove_env_vars_with_prefix(b"LD_");
 }
 
@@ -124,6 +136,18 @@ pub(crate) fn pre_main_hardening_windows() {
 #[cfg(unix)]
 fn remove_env_vars_with_prefix(prefix: &[u8]) {
     for key in env_keys_with_prefix(std::env::vars_os(), prefix) {
+        unsafe {
+            std::env::remove_var(key);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn remove_env_vars_with_prefix_except(prefix: &[u8], preserve: &[u8]) {
+    for key in env_keys_with_prefix(std::env::vars_os(), prefix) {
+        if key.as_os_str().as_bytes() == preserve {
+            continue;
+        }
         unsafe {
             std::env::remove_var(key);
         }

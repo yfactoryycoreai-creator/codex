@@ -1,3 +1,5 @@
+// Modified by yfactoryycoreai-creator/codex for Android (aarch64-linux-android) compatibility (Apache-2.0 Section 4(b)).
+
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -261,6 +263,9 @@ fn get_bash_shell() -> Option<DetectedShell> {
     })
 }
 
+#[cfg(target_os = "android")]
+const SH_FALLBACK_PATHS: &[&str] = &["/system/bin/sh", "/bin/sh"];
+#[cfg(not(target_os = "android"))]
 const SH_FALLBACK_PATHS: &[&str] = &["/bin/sh"];
 
 fn get_sh_shell() -> Option<DetectedShell> {
@@ -341,6 +346,11 @@ pub fn ultimate_fallback_shell() -> DetectedShell {
         DetectedShell {
             shell_type: ShellType::Cmd,
             shell_path: PathBuf::from("cmd.exe"),
+        }
+    } else if cfg!(target_os = "android") {
+        DetectedShell {
+            shell_type: ShellType::Sh,
+            shell_path: PathBuf::from("/system/bin/sh"),
         }
     } else {
         DetectedShell {

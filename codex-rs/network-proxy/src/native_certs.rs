@@ -1,3 +1,5 @@
+// Modified by yfactoryycoreai-creator/codex for Android (aarch64-linux-android) compatibility (Apache-2.0 Section 4(b)).
+
 #[cfg(any(target_os = "macos", windows))]
 use rama_tls_rustls::dep::pki_types::CertificateDer;
 use rustls_native_certs::CertificateResult;
@@ -179,11 +181,19 @@ const PLATFORM_CERTIFICATE_DIRS: &[&str] = &["/etc/openssl/certs"];
 #[cfg(all(unix, not(target_os = "macos"), target_os = "aix"))]
 const PLATFORM_CERTIFICATE_DIRS: &[&str] = &["/var/ssl/certs"];
 
+#[cfg(all(unix, not(target_os = "macos"), target_os = "android"))]
+const PLATFORM_CERTIFICATE_DIRS: &[&str] = &[
+    "/apex/com.android.conscrypt/cacerts",
+    "/system/etc/security/cacerts",
+    "/data/data/com.termux/files/usr/etc/tls/certs",
+];
+
 #[cfg(all(
     unix,
     not(target_os = "macos"),
     not(any(
         target_os = "linux",
+        target_os = "android",
         target_os = "freebsd",
         target_os = "illumos",
         target_os = "solaris",

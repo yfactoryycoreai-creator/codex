@@ -1,0 +1,188 @@
+name: Android ARM64 codex-exec Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub release tag (e.g. android-v0.1.0). Leave empty to only upload workflow artifact."
+        required: false
+        default: ""
+        type: string
+      ndk_version:
+        description: "Android NDK version fallback if preinstalled NDK is unavailable (e.g. r27c)"
+        required: false
+        default: "r27c"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-arm64:
+    name: Build codex-exec (aarch64-linux-android)
+    runs-on: ubuntu-latest
+    env:
+      TARGET: aarch64-linux-android
+      ANDROID_API: "24"
+      OPENSSL_VERSION: "3.6.4"
+      OPENSSL_SHA256: "9bffaa1ad1e07b354c21bd3324ec02fa15579f45a7d0494b3e74bc449b7333ef"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake perl make file
+
+      - name: Setup Android NDK (API 24+)
+        run: |
+          set -euo pipefail
+          if [[ -n "${ANDROID_NDK_LATEST_HOME:-}" && -d "${ANDROID_NDK_LATEST_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin" ]]; then
+            NDK_ROOT="${ANDROID_NDK_LATEST_HOME}"
+          elif [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin" ]]; then
+            NDK_ROOT="${ANDROID_NDK_HOME}"
+          else
+            NDK_VER="${{ inputs.ndk_version }}"
+            NDK_ZIP="${RUNNER_TEMP}/android-ndk-${NDK_VER}-linux.zip"
+            curl -fsSL "https://dl.google.com/android/repository/android-ndk-${NDK_VER}-linux.zip" -o "${NDK_ZIP}"
+            unzip -q "${NDK_ZIP}" -d "${RUNNER_TEMP}"
+            NDK_ROOT="${RUNNER_TEMP}/android-ndk-${NDK_VER}"
+          fi
+          NDK_TOOLCHAIN="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "${NDK_TOOLCHAIN}/aarch64-linux-android${ANDROID_API}-clang"
+          {
+            echo "ANDROID_NDK_ROOT=${NDK_ROOT}"
+            echo "NDK_TOOLCHAIN=${NDK_TOOLCHAIN}"
+          } >> "${GITHUB_ENV}"
+          echo "Using Android NDK at ${NDK_ROOT}"
+
+      - name: Setup Rust toolchain from codex-rs/rust-toolchain.toml
+        run: |
+          set -euo pipefail
+          RUST_CHANNEL="$(sed -n 's/^channel = "\(.*\)"/\1/p' codex-rs/rust-toolchain.toml)"
+          test -n "${RUST_CHANNEL}"
+          rustup toolchain install "${RUST_CHANNEL}" --profile minimal --target "${TARGET}"
+          rustup default "${RUST_CHANNEL}"
+          rustc --version
+          cargo --version
+
+      - name: Cache static OpenSSL for android-arm64
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/openssl-android-arm64-3.6.4
+          key: openssl-android-arm64-${{ env.OPENSSL_VERSION }}-api${{ env.ANDROID_API }}-${{ hashFiles('.github/workflows/android-arm64-release.yml') }}
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            codex-rs/target/aarch64-linux-android
+          key: cargo-android-arm64-exec-${{ hashFiles('codex-rs/Cargo.lock', 'codex-rs/rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-android-arm64-exec-
+
+      - name: Build static OpenSSL 3.6.4 for android-arm64
+        run: |
+          set -euo pipefail
+          OPENSSL_PREFIX="${HOME}/.cache/openssl-android-arm64-${OPENSSL_VERSION}"
+          if [[ ! -f "${OPENSSL_PREFIX}/.complete" ]]; then
+            BUILD_ROOT="${RUNNER_TEMP}/openssl-build"
+            mkdir -p "${BUILD_ROOT}" "${OPENSSL_PREFIX}"
+            ARCHIVE="${BUILD_ROOT}/openssl-${OPENSSL_VERSION}.tar.gz"
+            curl -fsSL "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" -o "${ARCHIVE}"
+            echo "${OPENSSL_SHA256}  ${ARCHIVE}" | sha256sum -c -
+            tar -xzf "${ARCHIVE}" -C "${BUILD_ROOT}"
+            (
+              cd "${BUILD_ROOT}/openssl-${OPENSSL_VERSION}"
+              export ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT}"
+              export PATH="${NDK_TOOLCHAIN}:${PATH}"
+              perl ./Configure android-arm64 "-D__ANDROID_API__=${ANDROID_API}" \
+                "--prefix=${OPENSSL_PREFIX}" --openssldir=/system/etc/security/cacerts --libdir=lib \
+                no-shared no-module no-tests no-comp no-zlib no-zlib-dynamic \
+                no-ssl3 no-md2 no-rc5 no-weak-ssl-ciphers no-camellia no-idea no-seed \
+                no-engine no-async -DOPENSSL_NO_SECURE_MEMORY
+              make -j"$(nproc)" build_libs
+              make install_dev
+            )
+            touch "${OPENSSL_PREFIX}/.complete"
+          fi
+          {
+            echo "AARCH64_LINUX_ANDROID_OPENSSL_DIR=${OPENSSL_PREFIX}"
+            echo "AARCH64_LINUX_ANDROID_OPENSSL_STATIC=1"
+            echo "AARCH64_LINUX_ANDROID_OPENSSL_NO_VENDOR=1"
+          } >> "${GITHUB_ENV}"
+
+      - name: Cross-compile codex-exec for aarch64-linux-android
+        working-directory: codex-rs
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "z"
+          CARGO_PROFILE_RELEASE_LTO: "thin"
+          CARGO_PROFILE_RELEASE_STRIP: "true"
+          AWS_LC_SYS_NO_JITTER_ENTROPY_aarch64_linux_android: "1"
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_TOOLCHAIN}/aarch64-linux-android${ANDROID_API}-clang"
+          export CC_aarch64_linux_android="${NDK_TOOLCHAIN}/aarch64-linux-android${ANDROID_API}-clang"
+          export CXX_aarch64_linux_android="${NDK_TOOLCHAIN}/aarch64-linux-android${ANDROID_API}-clang++"
+          export AR_aarch64_linux_android="${NDK_TOOLCHAIN}/llvm-ar"
+          export RANLIB_aarch64_linux_android="${NDK_TOOLCHAIN}/llvm-ranlib"
+          cargo build --target "${TARGET}" --release --bin codex-exec
+
+      - name: Strip, verify ELF, and package archive
+        run: |
+          set -euo pipefail
+          BIN_PATH="codex-rs/target/${TARGET}/release/codex-exec"
+          "${NDK_TOOLCHAIN}/llvm-strip" "${BIN_PATH}"
+
+          FILE_OUT="$(file "${BIN_PATH}")"
+          echo "${FILE_OUT}"
+          echo "${FILE_OUT}" | grep -q "ELF 64-bit LSB"
+          echo "${FILE_OUT}" | grep -q "ARM aarch64"
+          ls -lh "${BIN_PATH}"
+
+          STAGE_DIR="${RUNNER_TEMP}/codex-exec-android-arm64"
+          rm -rf "${STAGE_DIR}" dist
+          mkdir -p "${STAGE_DIR}" dist
+          cp "${BIN_PATH}" "${STAGE_DIR}/codex-exec"
+          cp LICENSE NOTICE "${STAGE_DIR}/"
+
+          tar -C "${STAGE_DIR}" -czf dist/codex-exec-android-arm64.tar.gz codex-exec LICENSE NOTICE
+          (
+            cd dist
+            sha256sum codex-exec-android-arm64.tar.gz > codex-exec-android-arm64.tar.gz.sha256
+          )
+          ls -lh dist/
+          cat dist/codex-exec-android-arm64.tar.gz.sha256
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codex-exec-android-arm64
+          path: |
+            dist/codex-exec-android-arm64.tar.gz
+            dist/codex-exec-android-arm64.tar.gz.sha256
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (optional)
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              dist/codex-exec-android-arm64.tar.gz \
+              dist/codex-exec-android-arm64.tar.gz.sha256 \
+              --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              dist/codex-exec-android-arm64.tar.gz \
+              dist/codex-exec-android-arm64.tar.gz.sha256 \
+              --title "codex-exec Android ARM64 (${RELEASE_TAG})" \
+              --notes "Standalone \`aarch64-linux-android\` (API 24+) headless \`codex-exec\` binary built from \`codex-rs\`. Includes Apache-2.0 \`LICENSE\` and \`NOTICE\`."
+          fi
